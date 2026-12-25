@@ -113,4 +113,18 @@ return [
         'name' => env('MAIL_FROM_NAME', 'Example'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Product Notifications
+    |--------------------------------------------------------------------------
+    |
+    | Recipient of the queued "product created / updated" emails sent by
+    | App\Jobs\SendProductNotification.
+    |
+    */
+
+    'product_notifications' => [
+        'recipient' => env('PRODUCT_NOTIFICATION_EMAIL', 'admin@example.com'),
+    ],
+
 ];

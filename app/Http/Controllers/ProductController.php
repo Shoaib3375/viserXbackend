@@ -2,14 +2,17 @@
 
 namespace App\Http\Controllers;
 
+use App\Enums\ProductOperation;
 use App\Http\Requests\PaginatedIndexRequest;
 use App\Http\Requests\StoreProductRequest;
 use App\Http\Requests\UpdateProductRequest;
 use App\Http\Resources\ProductResource;
+use App\Jobs\SendProductNotification;
 use App\Models\Product;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 
 class ProductController extends Controller
 {
@@ -27,7 +30,14 @@ class ProductController extends Controller
 
     public function store(StoreProductRequest $request): JsonResponse
     {
-        $product = Product::create($request->validated());
+        $product = DB::transaction(function () use ($request) {
+            $product = Product::create($request->validated());
+
+            // Queued, not sent here. The job is pushed once the transaction commits.
+            SendProductNotification::dispatch($product, ProductOperation::Created, now());
+
+            return $product;
+        });
 
         return (new ProductResource($product->load('category:id,name')))
             ->additional(['message' => 'Product created successfully.'])
@@ -42,7 +52,11 @@ class ProductController extends Controller
 
     public function update(UpdateProductRequest $request, Product $product): ProductResource
     {
-        $product->update($request->validated());
+        DB::transaction(function () use ($request, $product) {
+            $product->update($request->validated());
+
+            SendProductNotification::dispatch($product, ProductOperation::Updated, now());
+        });
 
         return (new ProductResource($product->load('category:id,name')))
             ->additional(['message' => 'Product updated successfully.']);
