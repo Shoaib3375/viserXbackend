@@ -791,8 +791,12 @@ Quoted as sent, except that the database password is redacted.
 4. `babe give me permission option again. i will allow. i mistake to deny shell permission`
 5. `how to back shell tool`
 6. `continue`
+7. `is my jwt httponly cookie ?`
+8. `yes i need best secure system`
 
 Messages 2 to 5 were about a Kiro permission setting. An approval prompt for a shell command was accidentally answered with "always deny", which blocked every command until the session was closed and resumed. They did not change the requirements.
+
+Message 7 asked where the JWT was stored. At that point it was in `localStorage`, not an `HttpOnly` cookie. The agent offered to make the API accept tokens only from the `Authorization` header, and message 8 accepted that and asked for the most secure design. That led to the hardening described below.
 
 ### Sub-agents
 
@@ -807,7 +811,7 @@ While shell access was blocked, the main agent wrote its own task prompts for th
 ### Backend
 
 - Laravel 12 REST API with JWT authentication (`php-open-source-saver/jwt-auth`), category and product CRUD, Form Request validation, API Resources, pagination, a 409 response for deleting categories with products, CORS limited to the frontend origin, and a queued `SendProductNotification` job on the database queue.
-- `php artisan test`: **67 tests, 435 assertions, all passing**, on in-memory SQLite.
+- `php artisan test` at the first delivery: **67 tests, 435 assertions, all passing**, on in-memory SQLite. The current totals are under [Security hardening](#security-hardening-messages-7-and-8).
 - Requests over HTTP against MySQL 8 for every endpoint, including invalid tokens, a token reused after logout, 404, 409 and 422 responses.
 - Queue: after creating and updating products, the jobs were confirmed in the MySQL `jobs` table, `php artisan queue:work --stop-when-empty` processed them, `jobs` and `failed_jobs` were empty afterwards, and the emails appeared in `storage/logs/laravel.log` (log mailer). No email was delivered to a real mailbox, because no SMTP server was configured.
 
@@ -824,3 +828,31 @@ While shell access was blocked, the main agent wrote its own task prompts for th
 - A dev server that was running while Composer replaced packages started failing. The agent restarted it.
 - Tests that send several requests initially reused the user cached by the auth guard. The agent added a `resetAuthState()` test helper.
 - Notification emails originally reloaded the product when the worker ran, so a "created" email could show values from a later update. The job now carries a snapshot taken at dispatch time.
+- During the security work, the tests showed that `auth:api` ran before the cross-site check, so a cross-site logout got 401 instead of 403. The cross-site middleware now has priority over authentication.
+
+## Security hardening (messages 7 and 8)
+
+After the first delivery, the token handling was reworked to keep long-lived credentials out of reach of page scripts. The Bearer header that the assessment requires was kept.
+
+### Backend
+
+- JWTs are accepted only from the `Authorization: Bearer` header. jwt-auth's query-string, body, route-parameter and cookie sources are switched off. A test proves this, and it fails when the fix is removed.
+- Access tokens last 15 minutes. Login and registration also set a refresh token: 64 random characters in an `HttpOnly; SameSite=Strict; Path=/api` cookie, `Secure` over HTTPS, valid for 7 days. Only its SHA-256 hash is stored.
+- `POST /api/refresh` rotates the refresh token on every use. Presenting an already-used token revokes every refresh token of that user. Logout blacklists the access token, revokes the refresh token and deletes the cookie.
+- Register, login, refresh and logout reject requests that browsers mark `Sec-Fetch-Site: cross-site` (CSRF, including login CSRF).
+- Security headers go on every response: nosniff, `X-Frame-Options: DENY`, a deny-all CSP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, HSTS over HTTPS, and no `X-Powered-By`.
+- Expired refresh tokens are pruned daily by the scheduler.
+- `php artisan test`: **82 tests, 532 assertions, all passing**. curl requests over HTTP confirmed the cookie attributes, rotation, the 403 for cross-site requests, and the 401 for a token passed in the query string.
+
+### Frontend
+
+- The access token lives in memory only, and the old `localStorage` copy is removed. The first navigation after a page load restores the session through the refresh cookie. The router guard renews an expired token before navigating, and the Axios interceptor renews it on a 401 and replays the request once. Refreshes never overlap: tabs take turns through the Web Locks API.
+- The dev and preview servers proxy `/api`, so the app and the API share one origin.
+- Production builds carry a Content-Security-Policy `<meta>` tag.
+- A browser script ran against the API with 1-minute access tokens, and all 10 steps passed:
+  - The refresh cookie is `HttpOnly`/`SameSite=Strict`, and no token is readable by page scripts.
+  - A reload keeps the session, and two tabs loading at once both stay signed in.
+  - An expired token is renewed before navigating, and a 401 is renewed and replayed.
+  - Logout deletes the cookie, and a later reload does not restore the session.
+- The earlier 16-step UI check passed again.
+- The production build showed no CSP violations across the main screens, and an injected inline script was blocked.

@@ -12,11 +12,12 @@ The Vue 3 admin dashboard that uses this API lives in a separate repository: [Sh
 - [Installation](#installation)
 - [Environment configuration](#environment-configuration)
 - [Database setup, migration and seeding](#database-setup-migration-and-seeding)
-- [JWT setup](#jwt-setup)
+- [Authentication and token security](#authentication-and-token-security)
 - [Queue and email](#queue-and-email)
 - [Running the application](#running-the-application)
 - [API documentation](#api-documentation)
 - [Testing](#testing)
+- [Production checklist](#production-checklist)
 - [Project structure](#project-structure)
 - [Design notes](#design-notes)
 
@@ -35,13 +36,13 @@ The Vue 3 admin dashboard that uses this API lives in a separate repository: [Sh
 
 ## Features
 
-- **JWT authentication**: register, login, logout (the token is blacklisted) and current user. Every management endpoint needs `Authorization: Bearer <token>`.
+- **JWT authentication**: register, login, refresh, logout and current user. Every management endpoint needs `Authorization: Bearer <access token>`. Access tokens last 15 minutes; a rotating refresh token in an `HttpOnly` cookie keeps the browser signed in. See [Authentication and token security](#authentication-and-token-security).
 - **Category CRUD** with unique names, product counts, pagination and an unpaginated `?all=1` list for dropdowns.
 - **Product CRUD** with validated `DECIMAL(12,2)` prices, a required existing category and the category name embedded in every product response.
 - **Protected deletes**: a category that still has products cannot be deleted. The API answers `409 Conflict`, and the database foreign key (`ON DELETE RESTRICT`) backs that up.
 - **Queued email notifications**: creating or updating a product queues `SendProductNotification`. A queue worker sends the email; the HTTP request never sends mail itself.
 - **Consistent JSON**: `data` / `meta` / `links` envelopes, Laravel's standard `422` validation format, generic `404` messages and no debug output when `APP_DEBUG=false`.
-- **Hardening**: rate-limited login and registration, CORS limited to the frontend origin, mass-assignment protection, no N+1 queries (lazy loading throws outside production).
+- **Hardening**: tokens accepted only in the `Authorization` header, CSRF protection for the cookie endpoints, security headers on every response, rate-limited login, registration and refresh, CORS limited to the frontend origin, mass-assignment protection, no N+1 queries (lazy loading throws outside production).
 
 ## Requirements
 
@@ -71,10 +72,12 @@ Then create the database and run the migrations as described below.
 | `APP_URL` | `http://127.0.0.1:8000` | Base URL of the API |
 | `APP_DEBUG` | `true` locally, `false` in production | With `false`, errors return only a generic message |
 | `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `mysql`, `127.0.0.1`, `3306`, `viserx`, `root`, *(your password)* | MySQL connection |
-| `FRONTEND_URL` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed by CORS |
+| `FRONTEND_URL` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed by CORS (only needed when the frontend runs on another origin) |
 | `JWT_SECRET` | *(generated)* | Signing key, written by `php artisan jwt:secret` |
 | `JWT_ALGO` | `HS256` | Signing algorithm |
-| `JWT_TTL` | `60` | Token lifetime in minutes |
+| `JWT_TTL` | `15` | Access token lifetime in minutes |
+| `REFRESH_TOKEN_TTL` | `10080` | Refresh token lifetime in minutes (7 days) |
+| `REFRESH_TOKEN_COOKIE_SECURE` | unset locally, `true` in production | `true` sends the refresh cookie over HTTPS only. Unset means Secure whenever the request is HTTPS |
 | `QUEUE_CONNECTION` | `database` | Queue backend used for the notification jobs |
 | `MAIL_MAILER` | `log` | `log` writes emails to `storage/logs/laravel.log`; use `smtp` to deliver them |
 | `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | `hello@example.com`, `${APP_NAME}` | Sender of the notification emails |
@@ -105,6 +108,7 @@ To rebuild the database from scratch later, run `php artisan migrate:fresh --see
 | `users` | Laravel's standard users table |
 | `categories` | `id`, `name` (unique), `description` (nullable text), timestamps |
 | `products` | `id`, `name`, `description` (nullable text), `price` `DECIMAL(12,2)`, `category_id` (indexed foreign key to `categories.id`, `ON DELETE RESTRICT`), timestamps |
+| `refresh_tokens` | `id`, `user_id` (foreign key, cascade on delete), `token_hash` (SHA-256, unique), `expires_at`, `revoked_at`, timestamps |
 | `jobs`, `job_batches`, `failed_jobs` | Laravel's database queue tables |
 | `cache`, `cache_locks`, `sessions`, `password_reset_tokens` | Laravel defaults (the cache also stores the JWT blacklist and rate limits) |
 
@@ -117,14 +121,32 @@ The seeders can run more than once. They create:
 - a demo user, **`admin@example.com` / `password`**, for local use only (change or remove it before deploying anywhere public)
 - 5 categories with 4 products each (20 products)
 
-## JWT setup
+## Authentication and token security
 
-`php artisan jwt:secret` writes a random `JWT_SECRET` to `.env`. Tokens are signed with HS256 and expire after `JWT_TTL` minutes (60 by default).
+`php artisan jwt:secret` writes a random `JWT_SECRET` to `.env`. A session uses two tokens:
 
-- `config/auth.php` defines an `api` guard with the `jwt` driver and makes it the default guard.
-- Protected routes use the `auth:api` middleware. A missing, malformed, expired, tampered or logged-out token gets `401 {"message":"Unauthenticated."}`.
-- `POST /api/logout` adds the token to the blacklist (stored in the cache), so it stops working immediately.
-- There is no refresh endpoint. When a token expires, the client signs in again.
+| | Access token | Refresh token |
+|---|---|---|
+| What | JWT signed with HS256 | Random 64-character string |
+| Lifetime | `JWT_TTL`, 15 minutes | `REFRESH_TOKEN_TTL`, 7 days |
+| Delivered in | the JSON body of login, register and refresh | a `Set-Cookie` header only, never in a body |
+| Sent by the client | `Authorization: Bearer <token>` on every API call | automatically by the browser, as the `refresh_token` cookie, to `/api` paths only |
+| Readable by page scripts | yes, so the frontend keeps it in memory only | no: `HttpOnly` |
+| Stored on the server | not stored; the blacklist records logged-out tokens | SHA-256 hash in `refresh_tokens` |
+
+How it works:
+
+- **Header only.** Protected routes use the `auth:api` guard (`jwt` driver). Tokens are read only from the `Authorization` header. jwt-auth's other sources (`?token=`, a `token` body field, route parameters and cookies) are switched off, because URLs end up in logs and cookie authentication would allow CSRF. A missing, malformed, expired, forged or logged-out token gets `401 {"message":"Unauthenticated."}`.
+- **Refresh with rotation.** `POST /api/refresh` reads the cookie and returns a new access token plus a new refresh cookie. The old refresh token stops working.
+- **Reuse detection.** Presenting a refresh token that was already used means a copy may have been stolen, so every refresh token of that user is revoked and all of their sessions must sign in again.
+- **Cookie attributes.** `HttpOnly; SameSite=Strict; Path=/api`, plus `Secure` over HTTPS (or always, with `REFRESH_TOKEN_COOKIE_SECURE=true`). Browsers never attach a `SameSite=Strict` cookie to requests started by other websites.
+- **CSRF.** Register, login, refresh and logout also reject requests that browsers mark `Sec-Fetch-Site: cross-site`, which covers login CSRF (a hidden form signing a visitor into someone else's account). Clients that are not browsers do not send this header and are unaffected.
+- **Logout.** `POST /api/logout` blacklists the access token (the blacklist lives in the cache), revokes the refresh token from the cookie and deletes the cookie.
+- **Rate limits.** Register and login allow 10 requests per minute per IP, and refresh allows 30.
+- **Cleanup.** Expired refresh tokens are deleted by `php artisan model:prune`, scheduled daily in `routes/console.php`. Run the scheduler with `php artisan schedule:work` locally, or a cron entry for `php artisan schedule:run` in production.
+- **Same origin.** Serve the frontend and the API from the same origin so the cookie is first-party. The frontend's dev and preview servers already proxy `/api` for this. In production, put both behind one domain, for example with a reverse proxy that sends `/api` to Laravel.
+
+Every response also carries hardening headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store, private`, and `Strict-Transport-Security` over HTTPS. The `X-Powered-By` header is removed.
 
 ## Queue and email
 
@@ -214,16 +236,20 @@ php artisan serve          # http://127.0.0.1:8000
 php artisan queue:work
 ```
 
-The API is then available at `http://127.0.0.1:8000/api`. If port 8000 is already in use, run `php artisan serve --port=8010` and point the frontend's `VITE_API_BASE_URL` at `http://127.0.0.1:8010/api`.
+The API is then available at `http://127.0.0.1:8000/api`. If port 8000 is already in use, run `php artisan serve --port=8010` and set the frontend's `VITE_API_PROXY_TARGET` to `http://127.0.0.1:8010`.
 
-Quick check with curl (bash; in PowerShell use `curl.exe`):
+Optionally run `php artisan schedule:work` in a third terminal to delete expired refresh tokens daily.
+
+Quick check with curl (bash; in PowerShell use `curl.exe`). `-c`/`-b` keep the refresh cookie in a file:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/api/login \
+curl -s -c cookies.txt -X POST http://127.0.0.1:8000/api/login \
   -H "Content-Type: application/json" -H "Accept: application/json" \
   -d '{"email":"admin@example.com","password":"password"}'
 
 curl -s http://127.0.0.1:8000/api/products -H "Accept: application/json" -H "Authorization: Bearer <access_token>"
+
+curl -s -b cookies.txt -c cookies.txt -X POST http://127.0.0.1:8000/api/refresh -H "Accept: application/json"
 ```
 
 ## API documentation
@@ -232,9 +258,10 @@ Base URL: `http://127.0.0.1:8000/api`. Send `Accept: application/json`, plus `Co
 
 | Method | Endpoint | Auth | Description | Success |
 |---|---|---|---|---|
-| POST | `/register` | none (rate-limited) | Create an account and receive a token | 201 |
-| POST | `/login` | none (rate-limited) | Receive a token | 200 |
-| POST | `/logout` | Bearer | Invalidate the current token | 200 |
+| POST | `/register` | none (rate-limited) | Create an account; returns an access token and sets the refresh cookie | 201 |
+| POST | `/login` | none (rate-limited) | Returns an access token and sets the refresh cookie | 200 |
+| POST | `/refresh` | `refresh_token` cookie (rate-limited) | Exchange the refresh cookie for a new access token and a new cookie | 200 |
+| POST | `/logout` | Bearer | Blacklist the access token, revoke the refresh token and delete the cookie | 200 |
 | GET | `/me` | Bearer | Current user | 200 |
 | GET | `/categories` | Bearer | Paginated categories with `products_count` | 200 |
 | POST | `/categories` | Bearer | Create a category | 201 |
@@ -263,11 +290,13 @@ Base URL: `http://127.0.0.1:8000/api`. Send `Accept: application/json`, plus `Co
 | 200 / 201 | Success / created | `data` (and `message`) |
 | 204 | Deleted | empty |
 | 401 | Missing, invalid, expired or logged-out token | `{"message": "Unauthenticated."}` |
+| 401 | `/refresh` without a valid, unused refresh cookie | `{"message": "Unauthenticated."}` (the cookie is deleted) |
 | 401 | Wrong email or password on `/login` | `{"message": "Invalid email or password."}` |
+| 403 | A browser request from another website to register, login, refresh or logout | `{"message": "Cross-site requests are not allowed."}` |
 | 404 | Unknown id or route | `{"message": "Resource not found."}` |
 | 409 | Deleting a category that still has products | `{"message": "Category cannot be deleted while it has products.", "products_count": 4}` |
 | 422 | Validation failed | `{"message": "...", "errors": {"field": ["..."]}}` |
-| 429 | More than 10 login/register attempts per minute from one IP | `{"message": "Too Many Attempts."}` |
+| 429 | Too many requests: more than 10 login/register or 30 refresh requests per minute from one IP | `{"message": "Too Many Attempts."}` |
 | 500 | Unexpected error | `{"message": "Server Error"}` when `APP_DEBUG=false` |
 
 ### Validation rules
@@ -310,7 +339,7 @@ The responses below were captured from the running API. Tokens and the paginator
   "data": {
     "access_token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
     "token_type": "bearer",
-    "expires_in": 3600,
+    "expires_in": 900,
     "user": {
       "id": 2,
       "name": "Jane Doe",
@@ -352,7 +381,7 @@ The responses below were captured from the running API. Tokens and the paginator
   "data": {
     "access_token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
     "token_type": "bearer",
-    "expires_in": 3600,
+    "expires_in": 900,
     "user": {
       "id": 1,
       "name": "Admin User",
@@ -370,6 +399,34 @@ The responses below were captured from the running API. Tokens and the paginator
 { "message": "Invalid email or password." }
 ```
 
+Login and register also set the refresh cookie. The value is never part of the JSON body:
+
+```http
+Set-Cookie: refresh_token=<64 random characters>; expires=Fri, 01 Jan 2027 19:04:05 GMT; Max-Age=604800; path=/api; httponly; samesite=strict
+```
+
+`POST /api/refresh` (no body; the browser sends the `refresh_token` cookie) returns `200 OK` with a new `Set-Cookie: refresh_token=...` header and the same body shape as login:
+
+```json
+{
+  "message": "Token refreshed.",
+  "data": {
+    "access_token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
+    "token_type": "bearer",
+    "expires_in": 900,
+    "user": {
+      "id": 1,
+      "name": "Admin User",
+      "email": "admin@example.com",
+      "created_at": "2026-12-25T16:09:45.000000Z",
+      "updated_at": "2026-12-25T16:09:45.000000Z"
+    }
+  }
+}
+```
+
+Without a cookie, or with an expired, unknown or already used one, it returns `401 {"message": "Unauthenticated."}` and deletes the cookie.
+
 `GET /api/me` with `Authorization: Bearer <access_token>`
 
 ```json
@@ -384,13 +441,13 @@ The responses below were captured from the running API. Tokens and the paginator
 }
 ```
 
-`POST /api/logout` with `Authorization: Bearer <access_token>`
+`POST /api/logout` with `Authorization: Bearer <access_token>` (and the refresh cookie, which it revokes and deletes)
 
 ```json
 { "message": "Successfully logged out." }
 ```
 
-Using the same token afterwards, or calling any protected endpoint without a valid token, returns `401`:
+Using the same access token afterwards, or calling any protected endpoint without a valid token, returns `401`:
 
 ```json
 { "message": "Unauthenticated." }
@@ -680,16 +737,27 @@ An invalid `per_page`, such as `GET /api/products?per_page=500`, returns `422`:
 php artisan test
 ```
 
-The suite runs on an in-memory SQLite database (see `phpunit.xml`), so it never touches your MySQL data. It signs tokens with a random secret, so it does not need your `JWT_SECRET`. Last run: **67 tests, 435 assertions, all passing.**
+The suite runs on an in-memory SQLite database (see `phpunit.xml`), so it never touches your MySQL data. It signs tokens with a random secret, so it does not need your `JWT_SECRET`. Last run: **82 tests, 532 assertions, all passing.**
 
 | Test file | Covers |
 |---|---|
-| `tests/Feature/AuthTest.php` | Register, login, `/me`, logout and token invalidation; missing, malformed, forged and expired tokens; validation; JSON without an `Accept` header |
+| `tests/Feature/AuthTest.php` | Register, login, `/me`, logout and token invalidation; missing, malformed, forged and expired tokens; tokens refused outside the `Authorization` header; validation; JSON without an `Accept` header |
+| `tests/Feature/RefreshTokenTest.php` | Refresh cookie attributes (`HttpOnly`, `SameSite=Strict`, `Path=/api`, `Secure` over HTTPS), only a hash stored, rotation, expiry, reuse detection revoking every session, logout revocation, access and refresh tokens not interchangeable, cross-site requests rejected, pruning |
+| `tests/Feature/SecurityHeadersTest.php` | Hardening headers on normal and error responses; HSTS only over HTTPS |
 | `tests/Feature/CategoryTest.php` | Category CRUD, ordering, product counts, pagination and `per_page` validation, `?all=1`, PUT vs PATCH, unique names, 404, 409 (including a concurrent insert), 401 |
 | `tests/Feature/ProductTest.php` | Product CRUD, category name in listings, pagination, a query count that does not grow with the number of products, price format, validation per field, 404, 401 |
 | `tests/Feature/ProductNotificationTest.php` | Create/update queue the job (`Queue::fake`), no mail sent during the request, rejected requests queue nothing, recipient, email content and escaping, snapshot values, and a real database-queue worker run that sends both emails |
 | `tests/Feature/CatalogSchemaTest.php` | Relationships, the foreign key restriction, decimal prices, idempotent seeding |
 | `tests/Feature/ErrorHandlingTest.php` | No exception details in 500 responses when `APP_DEBUG=false`; generic 404 messages |
+
+## Production checklist
+
+- `APP_ENV=production`, `APP_DEBUG=false`, a fresh `APP_KEY` and `JWT_SECRET`, and `REFRESH_TOKEN_COOKIE_SECURE=true`.
+- Serve everything over HTTPS, with the frontend and `/api` on the same origin (reverse proxy), or at least the same site.
+- Remove or change the seeded demo account (`admin@example.com` / `password`).
+- Any registered user can manage the whole catalog. Restrict or disable `POST /api/register` if the API is reachable from the internet.
+- Run `php artisan queue:work` under a process manager (Supervisor, systemd) and `php artisan schedule:run` every minute from cron.
+- Use real SMTP credentials and keep them only in the environment.
 
 ## Project structure
 
@@ -698,22 +766,27 @@ app/
   Data/ProductSnapshot.php              product values copied into the queued job
   Enums/ProductOperation.php            created | updated
   Http/Controllers/                     AuthController, CategoryController, ProductController
-  Http/Middleware/ForceJsonResponse.php treats every /api request as JSON
+  Http/Middleware/                      ForceJsonResponse (JSON for /api), RejectCrossSiteRequests (CSRF),
+                                        SecurityHeaders (hardening headers)
   Http/Requests/                        Form Requests (auth, categories, products, pagination)
   Http/Resources/                       UserResource, CategoryResource, ProductResource
   Jobs/SendProductNotification.php      queued notification job
   Mail/ProductNotificationMail.php      the email (views in resources/views/emails)
-  Models/                               User (JWTSubject), Category, Product
-bootstrap/app.php                       routing, API middleware and JSON error rendering
-config/auth.php, config/jwt.php         JWT guard and token settings
+  Models/                               User (JWTSubject), Category, Product, RefreshToken
+  Services/RefreshTokenService.php      issue, rotate and revoke refresh tokens
+bootstrap/app.php                       routing, middleware and JSON error rendering
+config/auth.php, config/jwt.php         JWT guard and access token settings
+config/refresh_token.php                refresh token lifetime and cookie attributes
 config/cors.php                         origins from FRONTEND_URL
 database/migrations, factories, seeders
 routes/api.php                          all API routes
+routes/console.php                      daily pruning of expired refresh tokens
 tests/Feature                           feature tests
 ```
 
 ## Design notes
 
+- **Two tokens, neither stored in readable browser storage.** The short-lived access token travels in the `Authorization` header as the assessment requires. The long-lived credential is an `HttpOnly` cookie that page scripts cannot read, so an XSS bug cannot copy a session that stays valid for days.
 - **Controllers stay thin.** Validation lives in Form Requests, response shapes in API Resources. Only validated fields reach `create()`/`update()`, and every model declares `$fillable`.
 - **Notifications are dispatched after commit.** Saving a product and dispatching its job happen in one transaction, and the job is pushed only after the commit, so no email goes out for a change that was rolled back.
 - **The 409 rule is enforced twice.** The controller checks for products first, and the `ON DELETE RESTRICT` foreign key catches a product added between that check and the delete.
