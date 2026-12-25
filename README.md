@@ -1,66 +1,725 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# ViserX Product & Category API
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+REST API for the VISER X Software Engineer (Mid Level) practical assessment: product and category management with JWT authentication and queued email notifications.
 
-## About Laravel
+The Vue 3 admin dashboard that uses this API lives in a separate repository: [Shoaib3375/ViserXFrontend](https://github.com/Shoaib3375/ViserXFrontend).
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+## Contents
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+- [Technology stack](#technology-stack)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Environment configuration](#environment-configuration)
+- [Database setup, migration and seeding](#database-setup-migration-and-seeding)
+- [JWT setup](#jwt-setup)
+- [Queue and email](#queue-and-email)
+- [Running the application](#running-the-application)
+- [API documentation](#api-documentation)
+- [Testing](#testing)
+- [Project structure](#project-structure)
+- [Design notes](#design-notes)
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Technology stack
 
-## Learning Laravel
+| Area | Choice |
+|---|---|
+| Framework | Laravel 12 (PHP 8.2+) |
+| Database | MySQL 8 (SQLite in-memory for the test suite) |
+| Authentication | JWT via [`php-open-source-saver/jwt-auth`](https://github.com/PHP-Open-Source-Saver/jwt-auth) 2.8 |
+| Validation | Laravel Form Requests |
+| Responses | Eloquent API Resources |
+| Background work | Laravel Jobs on the `database` queue |
+| Email | Laravel Mail (`log` mailer locally, any SMTP server otherwise) |
+| Tests | PHPUnit 11 feature tests |
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+## Features
 
-You may also try the [Laravel Bootcamp](https://bootcamp.laravel.com), where you will be guided through building a modern Laravel application from scratch.
+- **JWT authentication**: register, login, logout (the token is blacklisted) and current user. Every management endpoint needs `Authorization: Bearer <token>`.
+- **Category CRUD** with unique names, product counts, pagination and an unpaginated `?all=1` list for dropdowns.
+- **Product CRUD** with validated `DECIMAL(12,2)` prices, a required existing category and the category name embedded in every product response.
+- **Protected deletes**: a category that still has products cannot be deleted. The API answers `409 Conflict`, and the database foreign key (`ON DELETE RESTRICT`) backs that up.
+- **Queued email notifications**: creating or updating a product queues `SendProductNotification`. A queue worker sends the email; the HTTP request never sends mail itself.
+- **Consistent JSON**: `data` / `meta` / `links` envelopes, Laravel's standard `422` validation format, generic `404` messages and no debug output when `APP_DEBUG=false`.
+- **Hardening**: rate-limited login and registration, CORS limited to the frontend origin, mass-assignment protection, no N+1 queries (lazy loading throws outside production).
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+## Requirements
 
-## Laravel Sponsors
+- PHP 8.2 or newer with the `pdo_mysql`, `mbstring`, `openssl` and `pdo_sqlite` extensions (`pdo_sqlite` is only needed for the test suite)
+- Composer 2
+- MySQL 8
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+## Installation
 
-### Premium Partners
+```bash
+git clone https://github.com/Shoaib3375/viserXbackend.git
+cd viserXbackend
+composer install
+cp .env.example .env          # PowerShell: Copy-Item .env.example .env
+php artisan key:generate
+php artisan jwt:secret
+```
 
-- **[Vehikl](https://vehikl.com/)**
-- **[Tighten Co.](https://tighten.co)**
-- **[WebReinvent](https://webreinvent.com/)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel/)**
-- **[Cyber-Duck](https://cyber-duck.co.uk)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Jump24](https://jump24.co.uk)**
-- **[Redberry](https://redberry.international/laravel/)**
-- **[Active Logic](https://activelogic.com)**
-- **[byte5](https://byte5.de)**
-- **[OP.GG](https://op.gg)**
+Then create the database and run the migrations as described below.
 
-## Contributing
+## Environment configuration
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+`.env.example` lists every setting the application reads. The ones specific to this project:
 
-## Code of Conduct
+| Variable | Example | Purpose |
+|---|---|---|
+| `APP_URL` | `http://127.0.0.1:8000` | Base URL of the API |
+| `APP_DEBUG` | `true` locally, `false` in production | With `false`, errors return only a generic message |
+| `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | `mysql`, `127.0.0.1`, `3306`, `viserx`, `root`, *(your password)* | MySQL connection |
+| `FRONTEND_URL` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed by CORS |
+| `JWT_SECRET` | *(generated)* | Signing key, written by `php artisan jwt:secret` |
+| `JWT_ALGO` | `HS256` | Signing algorithm |
+| `JWT_TTL` | `60` | Token lifetime in minutes |
+| `QUEUE_CONNECTION` | `database` | Queue backend used for the notification jobs |
+| `MAIL_MAILER` | `log` | `log` writes emails to `storage/logs/laravel.log`; use `smtp` to deliver them |
+| `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | `hello@example.com`, `${APP_NAME}` | Sender of the notification emails |
+| `PRODUCT_NOTIFICATION_EMAIL` | `admin@example.com` | Recipient of the product created/updated emails |
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+`.env` is ignored by Git. Never commit it, since it holds `APP_KEY`, `JWT_SECRET` and the database and SMTP passwords.
 
-## Security Vulnerabilities
+## Database setup, migration and seeding
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+Create an empty database:
 
-## License
+```sql
+CREATE DATABASE viserx CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Put its credentials in `.env`, then run the migrations and seeders:
+
+```bash
+php artisan migrate --seed
+```
+
+To rebuild the database from scratch later, run `php artisan migrate:fresh --seed`. This drops every table.
+
+### Schema
+
+| Table | Columns |
+|---|---|
+| `users` | Laravel's standard users table |
+| `categories` | `id`, `name` (unique), `description` (nullable text), timestamps |
+| `products` | `id`, `name`, `description` (nullable text), `price` `DECIMAL(12,2)`, `category_id` (indexed foreign key to `categories.id`, `ON DELETE RESTRICT`), timestamps |
+| `jobs`, `job_batches`, `failed_jobs` | Laravel's database queue tables |
+| `cache`, `cache_locks`, `sessions`, `password_reset_tokens` | Laravel defaults (the cache also stores the JWT blacklist and rate limits) |
+
+Relationships: a `Product` belongs to a `Category`, and a `Category` has many `Product`s.
+
+### Seed data
+
+The seeders can run more than once. They create:
+
+- a demo user, **`admin@example.com` / `password`**, for local use only (change or remove it before deploying anywhere public)
+- 5 categories with 4 products each (20 products)
+
+## JWT setup
+
+`php artisan jwt:secret` writes a random `JWT_SECRET` to `.env`. Tokens are signed with HS256 and expire after `JWT_TTL` minutes (60 by default).
+
+- `config/auth.php` defines an `api` guard with the `jwt` driver and makes it the default guard.
+- Protected routes use the `auth:api` middleware. A missing, malformed, expired, tampered or logged-out token gets `401 {"message":"Unauthenticated."}`.
+- `POST /api/logout` adds the token to the blacklist (stored in the cache), so it stops working immediately.
+- There is no refresh endpoint. When a token expires, the client signs in again.
+
+## Queue and email
+
+### How a notification flows
+
+1. `POST /api/products` (or `PUT`/`PATCH /api/products/{id}`) is validated by a Form Request.
+2. The controller saves the product inside a database transaction and dispatches `App\Jobs\SendProductNotification`.
+3. The job implements `ShouldQueue` and is marked `afterCommit`, so it is written to the `jobs` table only once the transaction commits. The API responds immediately.
+4. `php artisan queue:work` picks the job up and sends `App\Mail\ProductNotificationMail` to `PRODUCT_NOTIFICATION_EMAIL`.
+5. A failing job is retried 3 times, 10 and then 60 seconds apart, before it moves to `failed_jobs`.
+
+The email contains the product name, the description (when there is one), the price, the category name, the operation (created or updated) and when it happened. The job carries a copy of these values taken at dispatch time, so a "created" email that is processed after a later edit still shows the values that were created.
+
+### Queue configuration
+
+```dotenv
+QUEUE_CONNECTION=database
+```
+
+The queue tables come from the default migration `0001_01_01_000002_create_jobs_table.php` and are created by `php artisan migrate`.
+
+### Email configuration
+
+For local development, the log mailer writes each email (headers, plain-text and HTML parts) to `storage/logs/laravel.log`:
+
+```dotenv
+MAIL_MAILER=log
+PRODUCT_NOTIFICATION_EMAIL=admin@example.com
+```
+
+To deliver real email, point the SMTP settings at your provider, for example a Mailtrap sandbox or a local Mailpit. These values are placeholders:
+
+```dotenv
+MAIL_MAILER=smtp
+MAIL_HOST=sandbox.smtp.mailtrap.io
+MAIL_PORT=2525
+MAIL_USERNAME=your-smtp-username
+MAIL_PASSWORD=your-smtp-password
+MAIL_FROM_ADDRESS="no-reply@example.com"
+MAIL_FROM_NAME="ViserX API"
+PRODUCT_NOTIFICATION_EMAIL=you@example.com
+```
+
+Restart the queue worker after changing `.env`, because a running worker keeps the old configuration.
+
+### Running the queue worker
+
+```bash
+php artisan queue:work
+```
+
+Leave it running in its own terminal. Useful variants:
+
+```bash
+php artisan queue:work --stop-when-empty   # process what is queued, then exit
+php artisan queue:failed                   # list failed jobs
+php artisan queue:retry all                # retry failed jobs
+```
+
+### Checking that it works
+
+1. Create or update a product (through the frontend or the API).
+2. Without a worker running, the job waits in the `jobs` table: `SELECT id, attempts FROM jobs;`
+3. Run `php artisan queue:work --stop-when-empty`. The worker prints `App\Jobs\SendProductNotification ... DONE` for each job.
+4. The `jobs` table is empty again, and `storage/logs/laravel.log` contains the email, for example:
+
+```text
+To: admin@example.com
+Subject: Product created: Laptop
+...
+Name: Laptop
+Description: Business laptop
+Price: 85,000.00
+Category: Electronics
+Operation: Created
+Timestamp: 2026-12-25 15:21:58 UTC
+```
+
+With `MAIL_MAILER=log`, nothing is delivered to a real mailbox. The log entry shows that the worker processed the job and rendered the email.
+
+## Running the application
+
+Run the API and the queue worker in two terminals:
+
+```bash
+php artisan serve          # http://127.0.0.1:8000
+php artisan queue:work
+```
+
+The API is then available at `http://127.0.0.1:8000/api`. If port 8000 is already in use, run `php artisan serve --port=8010` and point the frontend's `VITE_API_BASE_URL` at `http://127.0.0.1:8010/api`.
+
+Quick check with curl (bash; in PowerShell use `curl.exe`):
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/login \
+  -H "Content-Type: application/json" -H "Accept: application/json" \
+  -d '{"email":"admin@example.com","password":"password"}'
+
+curl -s http://127.0.0.1:8000/api/products -H "Accept: application/json" -H "Authorization: Bearer <access_token>"
+```
+
+## API documentation
+
+Base URL: `http://127.0.0.1:8000/api`. Send `Accept: application/json`, plus `Content-Type: application/json` for requests with a body. The API also answers in JSON when the `Accept` header is missing.
+
+| Method | Endpoint | Auth | Description | Success |
+|---|---|---|---|---|
+| POST | `/register` | none (rate-limited) | Create an account and receive a token | 201 |
+| POST | `/login` | none (rate-limited) | Receive a token | 200 |
+| POST | `/logout` | Bearer | Invalidate the current token | 200 |
+| GET | `/me` | Bearer | Current user | 200 |
+| GET | `/categories` | Bearer | Paginated categories with `products_count` | 200 |
+| POST | `/categories` | Bearer | Create a category | 201 |
+| GET | `/categories/{id}` | Bearer | One category | 200 |
+| PUT / PATCH | `/categories/{id}` | Bearer | Replace (PUT) or partially update (PATCH) a category | 200 |
+| DELETE | `/categories/{id}` | Bearer | Delete a category without products | 204 |
+| GET | `/products` | Bearer | Paginated products with their category | 200 |
+| POST | `/products` | Bearer | Create a product and queue a notification | 201 |
+| GET | `/products/{id}` | Bearer | One product | 200 |
+| PUT / PATCH | `/products/{id}` | Bearer | Replace (PUT) or partially update (PATCH) a product and queue a notification | 200 |
+| DELETE | `/products/{id}` | Bearer | Delete a product | 204 |
+
+### Conventions
+
+- Single resources come back as `{ "data": { ... } }`. Create and update responses add a `message`.
+- Lists are paginated: `?page=2&per_page=25`. `per_page` must be between 1 and 100 and defaults to 10. Responses include `links` and `meta` (`current_page`, `last_page`, `per_page`, `total`, `from`, `to`, ...).
+- Products are listed newest first and categories by name.
+- `price` is always a string with two decimals, such as `"85000.00"`, so no precision is lost. Requests may send a number or a numeric string with at most two decimals.
+- Timestamps are ISO 8601 in UTC.
+- `PUT` requires every mandatory field. `PATCH` accepts any subset, but each field it sends is still validated.
+
+### Status codes and errors
+
+| Status | When | Body |
+|---|---|---|
+| 200 / 201 | Success / created | `data` (and `message`) |
+| 204 | Deleted | empty |
+| 401 | Missing, invalid, expired or logged-out token | `{"message": "Unauthenticated."}` |
+| 401 | Wrong email or password on `/login` | `{"message": "Invalid email or password."}` |
+| 404 | Unknown id or route | `{"message": "Resource not found."}` |
+| 409 | Deleting a category that still has products | `{"message": "Category cannot be deleted while it has products.", "products_count": 4}` |
+| 422 | Validation failed | `{"message": "...", "errors": {"field": ["..."]}}` |
+| 429 | More than 10 login/register attempts per minute from one IP | `{"message": "Too Many Attempts."}` |
+| 500 | Unexpected error | `{"message": "Server Error"}` when `APP_DEBUG=false` |
+
+### Validation rules
+
+| Endpoint | Field | Rules |
+|---|---|---|
+| `POST /register` | `name` | required, string, max 255 |
+| | `email` | required, valid email, max 255, unique (stored in lower case) |
+| | `password` | required, min 8, max 255, must match `password_confirmation` |
+| `POST /login` | `email`, `password` | required |
+| Categories | `name` | required (optional on PATCH), string, max 255, unique |
+| | `description` | optional, nullable, string, max 1000 |
+| Products | `name` | required (optional on PATCH), string, max 255 |
+| | `description` | optional, nullable, string, max 2000 |
+| | `price` | required (optional on PATCH), numeric, 0 to 9999999999.99, at most 2 decimal places |
+| | `category_id` | required (optional on PATCH), integer, must exist in `categories` |
+
+### Examples
+
+The responses below were captured from the running API. Tokens and the paginator's `meta.links` array are shortened.
+
+#### Authentication
+
+`POST /api/register`
+
+```json
+{
+  "name": "Jane Doe",
+  "email": "jane@example.com",
+  "password": "secret123",
+  "password_confirmation": "secret123"
+}
+```
+
+`201 Created`
+
+```json
+{
+  "message": "Registration successful.",
+  "data": {
+    "access_token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
+    "token_type": "bearer",
+    "expires_in": 3600,
+    "user": {
+      "id": 2,
+      "name": "Jane Doe",
+      "email": "jane@example.com",
+      "created_at": "2026-12-25T16:09:47.000000Z",
+      "updated_at": "2026-12-25T16:09:47.000000Z"
+    }
+  }
+}
+```
+
+`422 Unprocessable Content` (name missing, email taken, password too short and not confirmed)
+
+```json
+{
+  "message": "The name field is required. (and 3 more errors)",
+  "errors": {
+    "name": ["The name field is required."],
+    "email": ["The email has already been taken."],
+    "password": [
+      "The password field must be at least 8 characters.",
+      "The password field confirmation does not match."
+    ]
+  }
+}
+```
+
+`POST /api/login`
+
+```json
+{ "email": "admin@example.com", "password": "password" }
+```
+
+`200 OK`
+
+```json
+{
+  "message": "Login successful.",
+  "data": {
+    "access_token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
+    "token_type": "bearer",
+    "expires_in": 3600,
+    "user": {
+      "id": 1,
+      "name": "Admin User",
+      "email": "admin@example.com",
+      "created_at": "2026-12-25T16:09:45.000000Z",
+      "updated_at": "2026-12-25T16:09:45.000000Z"
+    }
+  }
+}
+```
+
+`401 Unauthorized` (wrong password)
+
+```json
+{ "message": "Invalid email or password." }
+```
+
+`GET /api/me` with `Authorization: Bearer <access_token>`
+
+```json
+{
+  "data": {
+    "id": 1,
+    "name": "Admin User",
+    "email": "admin@example.com",
+    "created_at": "2026-12-25T16:09:45.000000Z",
+    "updated_at": "2026-12-25T16:09:45.000000Z"
+  }
+}
+```
+
+`POST /api/logout` with `Authorization: Bearer <access_token>`
+
+```json
+{ "message": "Successfully logged out." }
+```
+
+Using the same token afterwards, or calling any protected endpoint without a valid token, returns `401`:
+
+```json
+{ "message": "Unauthenticated." }
+```
+
+#### Categories
+
+`GET /api/categories?per_page=2`
+
+```json
+{
+  "data": [
+    {
+      "id": 2,
+      "name": "Books",
+      "description": "Printed books on software and business.",
+      "products_count": 4,
+      "created_at": "2026-12-25T16:09:45.000000Z",
+      "updated_at": "2026-12-25T16:09:45.000000Z"
+    },
+    {
+      "id": 5,
+      "name": "Clothing",
+      "description": "Everyday clothing and footwear.",
+      "products_count": 4,
+      "created_at": "2026-12-25T16:09:45.000000Z",
+      "updated_at": "2026-12-25T16:09:45.000000Z"
+    }
+  ],
+  "links": {
+    "first": "http://127.0.0.1:8000/api/categories?per_page=2&page=1",
+    "last": "http://127.0.0.1:8000/api/categories?per_page=2&page=3",
+    "prev": null,
+    "next": "http://127.0.0.1:8000/api/categories?per_page=2&page=2"
+  },
+  "meta": {
+    "current_page": 1,
+    "from": 1,
+    "last_page": 3,
+    "links": ["..."],
+    "path": "http://127.0.0.1:8000/api/categories",
+    "per_page": 2,
+    "to": 2,
+    "total": 5
+  }
+}
+```
+
+`GET /api/categories?all=1` returns every category ordered by name, without `links` and `meta`:
+
+```json
+{
+  "data": [
+    { "id": 2, "name": "Books", "description": "Printed books on software and business.", "products_count": 4, "created_at": "...", "updated_at": "..." },
+    { "id": 5, "name": "Clothing", "description": "Everyday clothing and footwear.", "products_count": 4, "created_at": "...", "updated_at": "..." }
+  ]
+}
+```
+
+`POST /api/categories`
+
+```json
+{ "name": "Toys", "description": "Games and toys for all ages." }
+```
+
+`201 Created`
+
+```json
+{
+  "data": {
+    "id": 6,
+    "name": "Toys",
+    "description": "Games and toys for all ages.",
+    "products_count": 0,
+    "created_at": "2026-12-25T16:09:51.000000Z",
+    "updated_at": "2026-12-25T16:09:51.000000Z"
+  },
+  "message": "Category created successfully."
+}
+```
+
+`422` for a duplicate name:
+
+```json
+{
+  "message": "The name has already been taken.",
+  "errors": { "name": ["The name has already been taken."] }
+}
+```
+
+`GET /api/categories/6`
+
+```json
+{
+  "data": {
+    "id": 6,
+    "name": "Toys",
+    "description": "Games and toys for all ages.",
+    "products_count": 0,
+    "created_at": "2026-12-25T16:09:51.000000Z",
+    "updated_at": "2026-12-25T16:09:51.000000Z"
+  }
+}
+```
+
+`PUT /api/categories/6` (`name` required)
+
+```json
+{ "name": "Toys & Games", "description": "Board games, puzzles and toys." }
+```
+
+`PATCH /api/categories/6` (only the fields that change)
+
+```json
+{ "description": "Puzzles and toys." }
+```
+
+Both return `200 OK`:
+
+```json
+{
+  "data": {
+    "id": 6,
+    "name": "Toys & Games",
+    "description": "Puzzles and toys.",
+    "products_count": 0,
+    "created_at": "2026-12-25T16:09:51.000000Z",
+    "updated_at": "2026-12-25T16:09:53.000000Z"
+  },
+  "message": "Category updated successfully."
+}
+```
+
+`DELETE /api/categories/6` returns `204 No Content`. Deleting a category that still has products returns `409 Conflict`:
+
+```json
+{
+  "message": "Category cannot be deleted while it has products.",
+  "products_count": 4
+}
+```
+
+#### Products
+
+`GET /api/products?per_page=2`
+
+```json
+{
+  "data": [
+    {
+      "id": 20,
+      "name": "Winter Jacket",
+      "description": null,
+      "price": "6900.00",
+      "category_id": 5,
+      "category": { "id": 5, "name": "Clothing" },
+      "created_at": "2026-12-25T16:09:45.000000Z",
+      "updated_at": "2026-12-25T16:09:45.000000Z"
+    },
+    {
+      "id": 19,
+      "name": "Running Shoes",
+      "description": "Lightweight shoes with cushioned soles.",
+      "price": "5600.00",
+      "category_id": 5,
+      "category": { "id": 5, "name": "Clothing" },
+      "created_at": "2026-12-25T16:09:45.000000Z",
+      "updated_at": "2026-12-25T16:09:45.000000Z"
+    }
+  ],
+  "links": {
+    "first": "http://127.0.0.1:8000/api/products?per_page=2&page=1",
+    "last": "http://127.0.0.1:8000/api/products?per_page=2&page=10",
+    "prev": null,
+    "next": "http://127.0.0.1:8000/api/products?per_page=2&page=2"
+  },
+  "meta": {
+    "current_page": 1,
+    "from": 1,
+    "last_page": 10,
+    "links": ["..."],
+    "path": "http://127.0.0.1:8000/api/products",
+    "per_page": 2,
+    "to": 2,
+    "total": 20
+  }
+}
+```
+
+`POST /api/products`
+
+```json
+{
+  "name": "Laptop",
+  "description": "Business laptop",
+  "price": 85000,
+  "category_id": 1
+}
+```
+
+`201 Created` (a `SendProductNotification` job with operation `created` is queued)
+
+```json
+{
+  "data": {
+    "id": 21,
+    "name": "Laptop",
+    "description": "Business laptop",
+    "price": "85000.00",
+    "category_id": 1,
+    "category": { "id": 1, "name": "Electronics" },
+    "created_at": "2026-12-25T16:09:54.000000Z",
+    "updated_at": "2026-12-25T16:09:54.000000Z"
+  },
+  "message": "Product created successfully."
+}
+```
+
+`422` for `{"name": "", "price": "10.999", "category_id": 999}`:
+
+```json
+{
+  "message": "The name field is required. (and 2 more errors)",
+  "errors": {
+    "name": ["The name field is required."],
+    "price": ["The price field must have 0-2 decimal places."],
+    "category_id": ["The selected category does not exist."]
+  }
+}
+```
+
+`GET /api/products/21` returns the product in the same shape as above, inside `data`.
+
+`PUT /api/products/21` (`name`, `price` and `category_id` required)
+
+```json
+{
+  "name": "Laptop Pro",
+  "description": "Business laptop, 32 GB RAM",
+  "price": "92500.50",
+  "category_id": 1
+}
+```
+
+`PATCH /api/products/21`
+
+```json
+{ "price": "89999.99" }
+```
+
+`200 OK` (a `SendProductNotification` job with operation `updated` is queued)
+
+```json
+{
+  "data": {
+    "id": 21,
+    "name": "Laptop Pro",
+    "description": "Business laptop, 32 GB RAM",
+    "price": "89999.99",
+    "category_id": 1,
+    "category": { "id": 1, "name": "Electronics" },
+    "created_at": "2026-12-25T16:09:54.000000Z",
+    "updated_at": "2026-12-25T16:09:57.000000Z"
+  },
+  "message": "Product updated successfully."
+}
+```
+
+`DELETE /api/products/21` returns `204 No Content`. Requesting it again returns `404`:
+
+```json
+{ "message": "Resource not found." }
+```
+
+An invalid `per_page`, such as `GET /api/products?per_page=500`, returns `422`:
+
+```json
+{
+  "message": "The per page field must be between 1 and 100.",
+  "errors": { "per_page": ["The per page field must be between 1 and 100."] }
+}
+```
+
+## Testing
+
+```bash
+php artisan test
+```
+
+The suite runs on an in-memory SQLite database (see `phpunit.xml`), so it never touches your MySQL data. It signs tokens with a random secret, so it does not need your `JWT_SECRET`. Last run: **67 tests, 435 assertions, all passing.**
+
+| Test file | Covers |
+|---|---|
+| `tests/Feature/AuthTest.php` | Register, login, `/me`, logout and token invalidation; missing, malformed, forged and expired tokens; validation; JSON without an `Accept` header |
+| `tests/Feature/CategoryTest.php` | Category CRUD, ordering, product counts, pagination and `per_page` validation, `?all=1`, PUT vs PATCH, unique names, 404, 409 (including a concurrent insert), 401 |
+| `tests/Feature/ProductTest.php` | Product CRUD, category name in listings, pagination, a query count that does not grow with the number of products, price format, validation per field, 404, 401 |
+| `tests/Feature/ProductNotificationTest.php` | Create/update queue the job (`Queue::fake`), no mail sent during the request, rejected requests queue nothing, recipient, email content and escaping, snapshot values, and a real database-queue worker run that sends both emails |
+| `tests/Feature/CatalogSchemaTest.php` | Relationships, the foreign key restriction, decimal prices, idempotent seeding |
+| `tests/Feature/ErrorHandlingTest.php` | No exception details in 500 responses when `APP_DEBUG=false`; generic 404 messages |
+
+## Project structure
+
+```text
+app/
+  Data/ProductSnapshot.php              product values copied into the queued job
+  Enums/ProductOperation.php            created | updated
+  Http/Controllers/                     AuthController, CategoryController, ProductController
+  Http/Middleware/ForceJsonResponse.php treats every /api request as JSON
+  Http/Requests/                        Form Requests (auth, categories, products, pagination)
+  Http/Resources/                       UserResource, CategoryResource, ProductResource
+  Jobs/SendProductNotification.php      queued notification job
+  Mail/ProductNotificationMail.php      the email (views in resources/views/emails)
+  Models/                               User (JWTSubject), Category, Product
+bootstrap/app.php                       routing, API middleware and JSON error rendering
+config/auth.php, config/jwt.php         JWT guard and token settings
+config/cors.php                         origins from FRONTEND_URL
+database/migrations, factories, seeders
+routes/api.php                          all API routes
+tests/Feature                           feature tests
+```
+
+## Design notes
+
+- **Controllers stay thin.** Validation lives in Form Requests, response shapes in API Resources. Only validated fields reach `create()`/`update()`, and every model declares `$fillable`.
+- **Notifications are dispatched after commit.** Saving a product and dispatching its job happen in one transaction, and the job is pushed only after the commit, so no email goes out for a change that was rolled back.
+- **The 409 rule is enforced twice.** The controller checks for products first, and the `ON DELETE RESTRICT` foreign key catches a product added between that check and the delete.
+- **Errors are safe.** Unknown records return a generic 404 instead of Laravel's default message, which names the model class. With `APP_DEBUG=false`, unexpected errors return only `Server Error`.
+- **Composer platform.** `composer.json` pins `config.platform.php` to 8.2, so the lock file installs on every PHP version the project supports.
+
+## AI usage
+
+AI assistance is disclosed in [AI_USAGE.md](AI_USAGE.md).
