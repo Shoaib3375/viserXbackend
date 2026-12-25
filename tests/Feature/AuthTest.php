@@ -196,7 +196,7 @@ class AuthTest extends TestCase
         $this->postJson('/api/logout', ['token' => $token])->assertUnauthorized();
 
         $this->resetAuthState();
-        $this->withUnencryptedCookie('token', $token)->getJson('/api/me')->assertUnauthorized();
+        $this->withCredentials()->withUnencryptedCookie('token', $token)->getJson('/api/me')->assertUnauthorized();
 
         $this->resetAuthState();
         $this->getJson('/api/me', ['Authorization' => "Bearer {$token}"])->assertOk();

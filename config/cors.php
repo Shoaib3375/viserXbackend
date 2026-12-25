@@ -8,8 +8,10 @@ return [
     |--------------------------------------------------------------------------
     |
     | Only the frontend origins listed in FRONTEND_URL (comma-separated) may
-    | call the API from a browser. The frontend sends the JWT in the
-    | Authorization header, so no cookies or credentials are allowed.
+    | call the API from a browser. Credentials are allowed for those origins so a
+    | frontend on another origin of the same site can send the HttpOnly refresh-token
+    | cookie. The recommended setup serves the frontend and the API from one origin,
+    | where CORS does not apply at all.
     |
     | To learn more: https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS
     |
@@ -32,6 +34,6 @@ return [
 
     'max_age' => 0,
 
-    'supports_credentials' => false,
+    'supports_credentials' => true,
 
 ];

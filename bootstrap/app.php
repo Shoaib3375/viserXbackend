@@ -1,6 +1,8 @@
 <?php
 
 use App\Http\Middleware\ForceJsonResponse;
+use App\Http\Middleware\RejectCrossSiteRequests;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -16,6 +18,12 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->prependToGroup('api', ForceJsonResponse::class);
+
+        // Refuse cross-site requests before authentication and rate limiting run.
+        $middleware->prependToPriorityList(
+            before: AuthenticatesRequests::class,
+            prepend: RejectCrossSiteRequests::class,
+        );
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // API clients always get JSON errors, including for unknown /api routes,

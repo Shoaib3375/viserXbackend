@@ -30,6 +30,9 @@ class AppServiceProvider extends ServiceProvider
         // Login and registration: 10 attempts per minute per IP address.
         RateLimiter::for('auth', fn (Request $request) => Limit::perMinute(10)->by($request->ip()));
 
+        // Token refresh: runs on every page load and when an access token expires.
+        RateLimiter::for('refresh', fn (Request $request) => Limit::perMinute(30)->by($request->ip()));
+
         // Read JWTs only from the "Authorization: Bearer" header. By default jwt-auth also
         // accepts ?token=, a "token" body field, route parameters and a "token" cookie: URLs
         // end up in server logs and browser history, and a cookie would expose the API to CSRF.
