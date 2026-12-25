@@ -2,18 +2,21 @@
 
 namespace Tests\Feature;
 
-// use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
 class ExampleTest extends TestCase
 {
-    /**
-     * A basic test example.
-     */
-    public function test_the_application_returns_a_successful_response(): void
+    public function test_the_root_url_returns_a_json_status(): void
     {
-        $response = $this->get('/');
+        $this->get('/')
+            ->assertOk()
+            ->assertJsonStructure(['name', 'message']);
+    }
 
-        $response->assertStatus(200);
+    public function test_unknown_api_routes_return_a_generic_json_404(): void
+    {
+        $this->get('/api/does-not-exist')
+            ->assertNotFound()
+            ->assertExactJson(['message' => 'Resource not found.']);
     }
 }
