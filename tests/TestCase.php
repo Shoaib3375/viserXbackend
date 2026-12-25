@@ -31,4 +31,15 @@ abstract class TestCase extends BaseTestCase
 
         return ['Authorization' => 'Bearer '.JWTAuth::fromUser($user)];
     }
+
+    /**
+     * Forget the authentication state the container keeps between two requests of the
+     * same test: the guard's cached user and the token held by the JWT service.
+     * A real HTTP request always starts with a fresh application, so it has neither.
+     */
+    protected function resetAuthState(): void
+    {
+        $this->app['auth']->forgetGuards();
+        $this->app['tymon.jwt']->unsetToken();
+    }
 }

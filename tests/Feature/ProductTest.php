@@ -284,7 +284,7 @@ class ProductTest extends TestCase
     private function countQueries(callable $callback): int
     {
         // Start each measured request with a cold guard, so both include the user lookup.
-        $this->app['auth']->forgetGuards();
+        $this->resetAuthState();
 
         DB::flushQueryLog();
         DB::enableQueryLog();

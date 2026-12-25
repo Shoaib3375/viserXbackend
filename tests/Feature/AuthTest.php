@@ -128,8 +128,8 @@ class AuthTest extends TestCase
         $token = $this->postJson('/api/login', ['email' => 'admin@example.com', 'password' => 'password'])
             ->json('data.access_token');
 
-        // Drop the user cached by the login request, so /me must authenticate via the header.
-        $this->app['auth']->forgetGuards();
+        // Drop the user and token cached by the login request, so /me must authenticate via the header.
+        $this->resetAuthState();
 
         $this->getJson('/api/me', ['Authorization' => "Bearer {$token}"])
             ->assertOk()
@@ -176,7 +176,7 @@ class AuthTest extends TestCase
             ->assertOk()
             ->assertExactJson(['message' => 'Successfully logged out.']);
 
-        $this->app['auth']->forgetGuards();
+        $this->resetAuthState();
 
         $this->getJson('/api/me', $headers)->assertUnauthorized();
     }
