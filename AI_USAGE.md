@@ -6,13 +6,14 @@ VISER X asks candidates to disclose the AI tools and prompts they used. This fil
 
 | Tool | Use |
 |---|---|
+| **ChatGPT** (OpenAI) | Used by the developer before the coding session, according to his own draft disclosure: to interpret the assessment requirements, plan the architecture and priorities, prepare the master prompt quoted below, and draft documentation and submission communication. All code and the README files in these repositories were written in the Kiro session. The prompts given to ChatGPT are not reproduced here. |
 | **Kiro CLI** (agentic AI assistant), model reported by the session as `claude-opus-5.5` | Planned the work, ran every command, wrote the code, tests and documentation, verified the results, and made the commits and pushes |
 | Kiro sub-agents | Three helper agents started by the main agent; see [Sub-agents](#sub-agents) |
 | `playwright-core` driving Microsoft Edge | Not an AI tool. The agent used it to click through the real UI against the real API during verification |
 
 ## How the work was split
 
-- **The developer (Shoaib)** wrote the assessment prompt, created the two empty GitHub repositories, provided the local MySQL credentials, approved the agent's tool permissions and approved the 1Password prompts that sign each commit with his SSH key. He is responsible for reviewing the result before submitting it.
+- **The developer (Shoaib)** prepared the master prompt with ChatGPT's help, created the two empty GitHub repositories, provided the local MySQL credentials, approved the agent's tool permissions and approved the 1Password prompts that sign each commit with his SSH key. He is responsible for reviewing the result before submitting it.
 - **The AI agent** did the engineering work in one session: environment inspection, project scaffolding with the official generators (`composer create-project laravel/laravel`, `create-vite`), all application code, tests and documentation, running the tests, builds and checks, and every Git commit and push.
 
 Nothing in either repository was written by hand. All of it was produced by the agent from the prompts below.
