@@ -186,6 +186,22 @@ class AuthTest extends TestCase
         $this->postJson('/api/logout')->assertUnauthorized();
     }
 
+    public function test_tokens_are_only_accepted_in_the_authorization_header(): void
+    {
+        $token = JWTAuth::fromUser(User::factory()->create());
+
+        $this->getJson("/api/me?token={$token}")->assertUnauthorized();
+
+        $this->resetAuthState();
+        $this->postJson('/api/logout', ['token' => $token])->assertUnauthorized();
+
+        $this->resetAuthState();
+        $this->withUnencryptedCookie('token', $token)->getJson('/api/me')->assertUnauthorized();
+
+        $this->resetAuthState();
+        $this->getJson('/api/me', ['Authorization' => "Bearer {$token}"])->assertOk();
+    }
+
     public function test_responses_are_json_even_without_an_accept_header(): void
     {
         // Plain get(), not getJson(): no Accept header is sent.

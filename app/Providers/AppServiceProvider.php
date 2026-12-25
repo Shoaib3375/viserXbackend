@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use PHPOpenSourceSaver\JWTAuth\Http\Parser\AuthHeaders;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -28,5 +29,13 @@ class AppServiceProvider extends ServiceProvider
 
         // Login and registration: 10 attempts per minute per IP address.
         RateLimiter::for('auth', fn (Request $request) => Limit::perMinute(10)->by($request->ip()));
+
+        // Read JWTs only from the "Authorization: Bearer" header. By default jwt-auth also
+        // accepts ?token=, a "token" body field, route parameters and a "token" cookie: URLs
+        // end up in server logs and browser history, and a cookie would expose the API to CSRF.
+        // Runs after every provider has booted, because jwt-auth adds its parsers during boot.
+        $this->app->booted(function () {
+            $this->app['tymon.jwt.parser']->setChain([new AuthHeaders]);
+        });
     }
 }
